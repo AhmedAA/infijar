@@ -33,7 +33,7 @@ RUN ansible-playbook playbook.yml \
     -e "desktop=true" \
     -e "build_netsec=${NETSEC}" \
     -e "build_appsec=${APPSEC}" \
-    -e "build_forensics=${FORENSICS}}" \
+    -e "build_forensics=${FORENSICS}" \
     -e "burp_community=${BURP_COMMUNITY}" \
     -e "burp_pro=${BURP_PRO}"
 
