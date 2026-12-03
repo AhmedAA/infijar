@@ -1,0 +1,508 @@
+#!/bin/sh
+# infijar-install: install individual tools into a running infijar container.
+#
+# The infijar.offsec collection is not part of the image. This CLI clones it
+# from its git repo into a temp dir under /tmp, by default the exact commit
+# the image was built from (recorded in /etc/infijar/install.conf), runs the
+# collection's thin per-tool playbook playbooks/install_tools.yml against
+# localhost with ansible-playbook and then removes the clone. Only the
+# requested tools are installed. The common role, the cleanup tasks and
+# post_install are never run.
+#
+# Clones are cached under /tmp/infijar-cache, keyed by the full commit id
+# that the ref resolves to, so installing from the same ref again needs no
+# network. Short and full commit ids of the same ref share one entry (the
+# short id resolves to a symlink of the full-id directory). A cached clone
+# is reused only when its directory exists, is a git checkout and has the
+# expected commit checked out.
+
+set -eu
+
+PROG=$(basename "$0")
+
+CONF_FILE=/etc/infijar/install.conf
+DEFAULT_REPO="https://github.com/AhmedAA/infijar-ansible.git"
+NAMESPACE=infijar
+COLLECTION=offsec
+PLAYBOOK=playbooks/install_tools.yml
+TMP_BASE=${TMPDIR:-/tmp}
+CACHE_ROOT=$TMP_BASE/infijar-cache
+
+usage() {
+    cat <<'EOF'
+Usage: infijar-install [OPTIONS] TOOL [TOOL ...]
+
+Install individual tools into a running infijar container without
+rebuilding the image. The collection is cloned to a temp dir under /tmp,
+its per-tool playbook playbooks/install_tools.yml runs against localhost
+and the clone is removed afterwards. Only the requested tools are
+installed and their shell history drop-ins are reassembled. The common
+role, the cleanup tasks and post_install are never run.
+
+Options:
+  --repo URL       Clone the collection from this git repo
+  --ref REF        Install from this collection ref (branch, tag or commit)
+  --latest         Use the repo's default branch tip instead of the pinned ref
+  --list           Print the tools the collection ref supports, then exit
+  --keep-sources   Keep the cloned collection and print its location
+  --help           Print this help
+
+Precedence: options beat the INFIJAR_REPO and INFIJAR_REF environment
+variables, which beat /etc/infijar/install.conf. --latest ignores the
+configured ref (config file or INFIJAR_REF) and resolves the default
+branch tip from the remote.
+
+The config file /etc/infijar/install.conf is written when the image is
+built and holds the collection repo and the commit used during the build:
+
+  repo=https://github.com/AhmedAA/infijar-ansible.git
+  ref=<commit of the collection the image was built from>
+
+Examples:
+  infijar-install nmap
+  infijar-install --list
+  infijar-install --latest nmap
+EOF
+}
+
+die() {
+    echo "$PROG: error: $*" >&2
+    exit 1
+}
+
+log() {
+    # Progress goes to stderr so stdout stays clean for --list.
+    echo "$PROG: $*" >&2
+}
+
+# conf_get KEY FILE: print the value of the first KEY= line in FILE. Values
+# are used verbatim; lines starting with # are ignored.
+conf_get() {
+    conf_key=$1
+    conf_file=$2
+    if [ ! -f "$conf_file" ]; then
+        return 0
+    fi
+    awk -v key="$conf_key" '
+        /^[[:space:]]*#/ {
+            next
+        }
+        {
+            eq = index($0, "=")
+            if (eq == 0) {
+                next
+            }
+            name = substr($0, 1, eq - 1)
+            sub(/^[[:space:]]+/, "", name)
+            sub(/[[:space:]]+$/, "", name)
+            if (name != key) {
+                next
+            }
+            value = substr($0, eq + 1)
+            sub(/^[[:space:]]+/, "", value)
+            sub(/[[:space:]]+$/, "", value)
+            print value
+            exit
+        }
+    ' "$conf_file"
+}
+
+# looks_like_commit STRING: true when STRING is plausibly a commit id.
+looks_like_commit() {
+    printf '%s\n' "$1" | awk '{
+        if ($0 ~ /^[0-9a-fA-F]+$/ && length($0) >= 7) {
+            exit 0
+        }
+        exit 1
+    }'
+}
+
+# dir_name_for KEY: KEY as a safe single directory name. Names made only of
+# dots are prefixed so the result can never be "." or "..".
+dir_name_for() {
+    dir_name=$(printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_')
+    case $dir_name in
+        *[!.]*) ;;
+        *) dir_name="ref-$dir_name" ;;
+    esac
+    printf '%s\n' "$dir_name"
+}
+
+# known_tools FILE: print the known_tools list of an install_tools.yml, one
+# name per line. Both list styles are understood:
+#   known_tools: ['nmap']           (single line)
+#   known_tools:                    (following lines with " - name" items)
+known_tools() {
+    awk -v q="'" '
+        /^[[:space:]]*#/ {
+            next
+        }
+        /^[[:space:]]*known_tools:/ {
+            line = substr($0, index($0, ":") + 1)
+            sub(/^[[:space:]]+/, "", line)
+            sub(/[[:space:]]+$/, "", line)
+            sub(/[[:space:]]#.*$/, "", line)
+            if (line != "") {
+                gsub(/\[/, "", line)
+                gsub(/\]/, "", line)
+                gsub(q, "", line)
+                gsub(/"/, "", line)
+                count = split(line, names, /[[:space:]]*,[[:space:]]*/)
+                for (i = 1; i <= count; i += 1) {
+                    if (names[i] != "") {
+                        print names[i]
+                        found = 1
+                    }
+                }
+                exit
+            }
+            collecting = 1
+            next
+        }
+        collecting && /^[[:space:]]*-[[:space:]]*/ {
+            item = $0
+            sub(/^[[:space:]]*-[[:space:]]*/, "", item)
+            sub(/[[:space:]]#.*$/, "", item)
+            sub(/[[:space:]]+$/, "", item)
+            gsub(q, "", item)
+            gsub(/"/, "", item)
+            if (item != "") {
+                print item
+                found = 1
+            }
+            next
+        }
+        collecting {
+            collecting = 0
+        }
+        END {
+            if (found != 1) {
+                exit 1
+            }
+        }
+    ' "$1"
+}
+
+# ---------------------------------------------------------------- options --
+
+repo=""
+ref=""
+ref_opt=0
+opt_latest=0
+opt_list=0
+keep_sources=0
+
+while [ $# -gt 0 ]; do
+    case $1 in
+        --repo)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then
+                die "option --repo needs a value"
+            fi
+            repo=$2
+            shift 2
+            ;;
+        --ref)
+            if [ $# -lt 2 ] || [ -z "$2" ]; then
+                die "option --ref needs a value"
+            fi
+            ref=$2
+            ref_opt=1
+            shift 2
+            ;;
+        --latest)
+            opt_latest=1
+            shift
+            ;;
+        --list)
+            opt_list=1
+            shift
+            ;;
+        --keep-sources)
+            keep_sources=1
+            shift
+            ;;
+        --help|-h)
+            usage
+            exit 0
+            ;;
+        --)
+            shift
+            break
+            ;;
+        -*)
+            die "unknown option: $1. Run '$PROG --help' for usage."
+            ;;
+        *)
+            break
+            ;;
+    esac
+done
+
+# --------------------------------------------------------- configuration --
+# Options win over the environment, which wins over the config file.
+
+if [ -z "$repo" ]; then
+    if [ -n "${INFIJAR_REPO:-}" ]; then
+        repo=$INFIJAR_REPO
+    else
+        repo=$(conf_get repo "$CONF_FILE")
+    fi
+fi
+if [ -z "$repo" ]; then
+    repo=$DEFAULT_REPO
+fi
+
+if [ "$ref_opt" -eq 0 ]; then
+    if [ -n "${INFIJAR_REF:-}" ]; then
+        ref=$INFIJAR_REF
+    else
+        ref=$(conf_get ref "$CONF_FILE")
+    fi
+fi
+
+if [ "$ref_opt" -eq 1 ] && [ "$opt_latest" -eq 1 ]; then
+    die "use either --ref or --latest, not both."
+fi
+if [ "$opt_latest" -eq 1 ]; then
+    # The default branch tip is resolved from the remote instead.
+    ref=""
+fi
+
+if [ "$opt_list" -eq 0 ] && [ $# -eq 0 ]; then
+    die "no tool selected. Run '$PROG --list' for the supported tools, or '$PROG --help' for usage."
+fi
+if [ "$opt_list" -eq 1 ] && [ $# -gt 0 ]; then
+    die "--list cannot be combined with tool names."
+fi
+if [ "$opt_latest" -eq 0 ] && [ -z "$ref" ]; then
+    die "no collection ref configured. Pass --ref REF or --latest, or restore $CONF_FILE."
+fi
+
+command -v git >/dev/null 2>&1 ||
+    die "git was not found in PATH. The image keeps git installed for this CLI."
+if [ "$opt_list" -eq 0 ]; then
+    command -v ansible-playbook >/dev/null 2>&1 ||
+        die "ansible-playbook was not found in PATH. The image keeps ansible-core installed for this CLI."
+fi
+
+# ---------------------------------------------------------------- resolve --
+
+workroot=$(mktemp -d "$TMP_BASE/infijar-install.XXXXXXXX")
+
+cleanup() {
+    cleanup_status=$?
+    if [ "$keep_sources" -eq 0 ]; then
+        rm -rf "$workroot" || :
+    fi
+    exit "$cleanup_status"
+}
+trap cleanup EXIT
+
+remote_sha() {
+    # Print the commit id that the given remote ref points at, empty when
+    # the ref does not exist.
+    if ! remote_refs=$(git ls-remote "$repo" "$1"); then
+        die "Could not reach $repo. Check the network and the repo URL."
+    fi
+    printf '%s\n' "$remote_refs" | head -n 1 | cut -f1
+}
+
+clone_kind=""
+clone_name=""
+cache_key=""
+
+if [ "$opt_latest" -eq 1 ] || [ "$ref" = "HEAD" ]; then
+    ref_sha=$(remote_sha HEAD)
+    [ -n "$ref_sha" ] || die "Could not read the default branch tip of $repo."
+    ref=$ref_sha
+    clone_kind=tip
+    cache_key=$ref_sha
+elif looks_like_commit "$ref"; then
+    # A commit id needs no remote lookup, so repeat installs work offline
+    # once the clone is cached.
+    clone_kind=commit
+    cache_key=$(printf '%s' "$ref" | tr 'A-F' 'a-f')
+else
+    ref_sha=$(remote_sha "refs/heads/$ref")
+    if [ -z "$ref_sha" ]; then
+        # Peeled form first: for an annotated tag it points at the commit,
+        # the unpeeled form points at the tag object instead.
+        ref_sha=$(remote_sha "refs/tags/$ref^{}")
+    fi
+    if [ -z "$ref_sha" ]; then
+        # Lightweight tags have no peeled form; they point at a commit.
+        ref_sha=$(remote_sha "refs/tags/$ref")
+    fi
+    if [ -n "$ref_sha" ]; then
+        clone_kind=branch
+        clone_name=$ref
+        cache_key=$ref_sha
+    else
+        # Not a known branch or tag: treat it as a commit id after all.
+        clone_kind=commit
+        cache_key=$ref
+    fi
+fi
+
+[ -n "$cache_key" ] || die "could not determine the collection commit."
+
+# ------------------------------------------------------ clone or reuse --
+
+cache_dir=$CACHE_ROOT/$(dir_name_for "$cache_key")
+# For a short commit id, remember the short-form cache name so it can be
+# pointed at the full-id entry after the clone: both forms of the same ref
+# then share one cache entry.
+short_cache_dir=""
+if [ "$clone_kind" = commit ] && [ "${#cache_key}" -lt 40 ]; then
+    short_cache_dir=$cache_dir
+fi
+sources_dir=""
+
+# cache_hit DIR: true when DIR is a git checkout holding the expected
+# commit. HEAD is compared against the full cache key, so an entry written
+# by a concurrent run is never clobbered or replaced below its head.
+cache_hit() {
+    [ -d "$1" ] &&
+        git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1 &&
+        case $(git -C "$1" rev-parse HEAD 2>/dev/null || true) in
+            "$cache_key"*) return 0 ;;
+        esac
+    return 1
+}
+
+if cache_hit "$cache_dir"; then
+    sources_dir=$cache_dir
+    log "Reusing the cached clone at $cache_dir"
+fi
+
+if [ -z "$sources_dir" ]; then
+    clone_dir=$workroot/collection
+    log "Cloning $repo at ref $ref"
+    case $clone_kind in
+        branch)
+            git clone --quiet --depth 1 --branch "$clone_name" \
+                -c advice.detachedHead=false "$repo" "$clone_dir" ||
+                die "Could not clone $repo at ref $clone_name."
+            cache_key=$(git -C "$clone_dir" rev-parse HEAD)
+            ref=$cache_key
+            ;;
+        tip)
+            git clone --quiet --depth 1 "$repo" "$clone_dir" ||
+                die "Could not clone $repo."
+            cache_key=$(git -C "$clone_dir" rev-parse HEAD)
+            ref=$cache_key
+            ;;
+        commit)
+            # A depth 1 clone can only check out the tip commit; GitHub does
+            # not serve older commits to one. If the ref is not the tip, fall
+            # back to a full clone and check out from it.
+            if ! (git clone --quiet --depth 1 "$repo" "$clone_dir" 2>/dev/null &&
+                  git -C "$clone_dir" checkout --quiet "$ref" 2>/dev/null); then
+                rm -rf "$clone_dir"
+                git clone --quiet "$repo" "$clone_dir" ||
+                    die "Could not clone $repo. Check the network and the repo URL."
+                git -C "$clone_dir" checkout --quiet "$ref" ||
+                    die "ref $ref was not found in $repo. Check --ref, INFIJAR_REF or $CONF_FILE."
+            fi
+            # Cache under the full commit id, so short and full forms of the
+            # same ref share one entry.
+            cache_key=$(git -C "$clone_dir" rev-parse HEAD)
+            ref=$cache_key
+            ;;
+    esac
+    sources_dir=$clone_dir
+    cache_dir=$CACHE_ROOT/$(dir_name_for "$cache_key")
+
+    # Keep a copy so later runs of the same commit need no network. The
+    # staged copy is renamed into place, so the entry appears atomically.
+    if mkdir -p "$CACHE_ROOT" 2>/dev/null; then
+        cache_stage=$CACHE_ROOT/.tmp.$$
+        rm -rf "$cache_stage"
+        if cp -a "$clone_dir" "$cache_stage" 2>/dev/null; then
+            # Another run may have cached the same commit meanwhile; keep the
+            # existing entry when it already holds the expected commit.
+            if cache_hit "$cache_dir"; then
+                rm -rf "$cache_stage"
+            else
+                rm -rf "$cache_dir"
+                if ! mv "$cache_stage" "$cache_dir" 2>/dev/null; then
+                    rm -rf "$cache_stage"
+                    log "Warning: could not store the clone cache at $CACHE_ROOT"
+                fi
+            fi
+            # Staging dirs left behind by other runs are stale when their
+            # PID is no longer alive; prune those so /tmp does not fill up.
+            # A live PID still owns its dir, so it is left alone.
+            for stale in "$CACHE_ROOT"/.tmp.*; do
+                [ -e "$stale" ] || continue
+                stale_pid=${stale##*.tmp.}
+                case $stale_pid in
+                    ''|*[!0-9]*) rm -rf "$stale" ;;
+                    *) kill -0 "$stale_pid" 2>/dev/null || rm -rf "$stale" ;;
+                esac
+            done
+        else
+            log "Warning: could not store the clone cache at $CACHE_ROOT"
+        fi
+    else
+        log "Warning: could not create the clone cache at $CACHE_ROOT"
+    fi
+
+    # Point the short commit id at the full-id entry, so repeat installs
+    # with the short form also hit the cache.
+    if [ -n "$short_cache_dir" ] && [ "$short_cache_dir" != "$cache_dir" ]; then
+        rm -rf "$short_cache_dir" 2>/dev/null || :
+        if ! ln -sfn "$(basename "$cache_dir")" "$short_cache_dir" 2>/dev/null; then
+            log "Warning: could not alias the short ref to the cached commit"
+        fi
+    fi
+fi
+
+# Expose the clone as the installed collection for this run.
+mkdir -p "$workroot/collections/ansible_collections/$NAMESPACE"
+ln -sfn "$sources_dir" "$workroot/collections/ansible_collections/$NAMESPACE/$COLLECTION"
+
+playbook_file=$sources_dir/$PLAYBOOK
+if [ ! -f "$playbook_file" ]; then
+    die "$PLAYBOOK was not found in the collection at ref $ref. The ref may predate per-tool installs; bump the ref or use --latest."
+fi
+
+# ------------------------------------------------------------------ act --
+
+if [ "$opt_list" -eq 1 ]; then
+    if ! tools=$(known_tools "$playbook_file"); then
+        die "could not read the supported tools from $playbook_file."
+    fi
+    if [ -z "$tools" ]; then
+        die "no supported tools were found in $playbook_file."
+    fi
+    printf '%s\n' "$tools"
+    exit 0
+fi
+
+# selected_tools must be passed as a real JSON list. A comma separated string
+# would make the playbook's length and difference guards iterate the string
+# character by character instead of over tool names.
+extra_vars='{"selected_tools": ['
+sep=""
+for tool in "$@"; do
+    if ! printf '%s\n' "$tool" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._+-]*$'; then
+        die "invalid tool name: '$tool' (letters, digits, '.', '_', '+' and '-')"
+    fi
+    extra_vars=$extra_vars$sep"\"$tool\""
+    sep=", "
+done
+extra_vars=$extra_vars']}'
+
+log "Installing from $repo at ref $ref"
+log "Running $PLAYBOOK with: $extra_vars"
+if ANSIBLE_COLLECTIONS_PATH="$workroot/collections" ansible-playbook -i localhost, "$playbook_file" -e "$extra_vars"; then
+    log "Done. Installed: $*"
+else
+    die "the playbook run failed; see the ansible-playbook output above."
+fi
+
+if [ "$keep_sources" -eq 1 ]; then
+    log "Collection clone kept at $sources_dir"
+    log "Collection layout kept at $workroot/collections (ANSIBLE_COLLECTIONS_PATH)"
+fi

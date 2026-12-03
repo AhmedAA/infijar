@@ -1,4 +1,16 @@
 ---
+# ansible-galaxy checks out this exact commit (git checkout <version>) when
+# building the image, and the container build records the same commit in
+# /etc/infijar/install.conf as the default ref for the runtime
+# infijar-install CLI. Keep it at a collection commit that contains
+# playbooks/install_tools.yml.
+#
+# Pin a commit id (a full 40-character hex string) when possible: a branch or
+# tag pin has a small time-of-check to time-of-use window between the commit
+# recorded by the container build and what ansible-galaxy checks out, because
+# the two steps resolve the ref separately. A commit pin has no such window;
+# both steps resolve to that exact commit.
 collections:
   - name: https://github.com/AhmedAA/infijar-ansible.git
     type: git
+    version: c36e0e3ca54086c6e221351babb73821c12109c2

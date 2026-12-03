@@ -46,6 +46,51 @@ I recommend you the capabilities you need to the specific container you start.
 If you do not know what you might need, then feel free to add them all, but just
 know that it is typically not good practice.
 
+## Installing individual tools without rebuilding
+
+The image ships without the collection but keeps `ansible-core`, `python3-apt`
+and `git`, so `infijar-install` can add tools to a running container:
+
+```shell
+infijar-install nmap
+```
+
+It clones the collection to a temp dir under `/tmp`, runs the collection's
+`playbooks/install_tools.yml` against localhost and removes the clone
+afterwards. Only the requested tools are installed; the common role, the
+cleanup tasks and post_install are never run. Pass several tools at once:
+
+```shell
+infijar-install nmap masscan
+```
+
+By default it installs the collection commit the image was built from, which
+is recorded in `/etc/infijar/install.conf` at build time:
+
+```shell
+repo=https://github.com/AhmedAA/infijar-ansible.git
+ref=<commit of the collection the image was built from>
+```
+
+Override the ref per run with `--ref REF` or track the default branch tip with
+`--latest` (repeat installs of the same ref reuse a cached clone under
+`/tmp/infijar-cache`):
+
+```shell
+infijar-install --list                 # print the tools the collection supports
+infijar-install --latest nmap          # use the default branch tip
+```
+
+`--repo URL` clones the collection from another git repo instead of the
+configured one. `--keep-sources` keeps the clone and prints its location
+for inspection. With no repo configured anywhere (no flag, environment
+variable or config file), the CLI falls back to the upstream default
+`https://github.com/AhmedAA/infijar-ansible.git`.
+
+`INFIJAR_REPO` and `INFIJAR_REF` override the config file without flags.
+`ansible-core` is intentionally kept in the image for this command; see
+`infijar-install --help` for all options.
+
 ## Run with VNC and VPN capabilities
 
 ```shell
