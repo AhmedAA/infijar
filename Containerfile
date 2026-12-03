@@ -44,15 +44,15 @@ RUN collection_repo=$(python3 -c "import yaml; print(yaml.safe_load(open('requir
     [ -n "$collection_ref" ] && [ "$collection_ref" != "None" ] && \
     collection_commit=$(git ls-remote "$collection_repo" \
         "refs/heads/$collection_ref" "refs/tags/$collection_ref^{}" "refs/tags/$collection_ref" | \
-        awk -v ref="$collection_ref" '
-            $2 == "refs/heads/" ref { head = $1 }
-            $2 == "refs/tags/" ref "^{}" { peeled = $1 }
-            $2 == "refs/tags/" ref { tag = $1 }
-            END {
-                if (head) { print head }
-                else if (peeled) { print peeled }
-                else if (tag) { print tag }
-            }
+        awk -v ref="$collection_ref" ' \
+            $2 == "refs/heads/" ref { head = $1 } \
+            $2 == "refs/tags/" ref "^{}" { peeled = $1 } \
+            $2 == "refs/tags/" ref { tag = $1 } \
+            END { \
+                if (head) { print head } \
+                else if (peeled) { print peeled } \
+                else if (tag) { print tag } \
+            } \
         ') && \
     if [ -z "$collection_commit" ]; then collection_commit="$collection_ref"; fi && \
     ansible-galaxy collection install -r requirements.yml && \
