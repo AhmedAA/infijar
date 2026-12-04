@@ -10,7 +10,7 @@ The magic is in the Ansible collection though, and not really here.
 
 See the collection here: <https://github.com/AhmedAA/infijar-ansible>
 
-There is a ready to go image here: `sudo podman pull ghcr.io/ahmedaa/infijar:latest`
+There is a ready to go image here: `sudo podman pull ghcr.io/ahmedaa/infijar:full`
 
 ## Building container
 
@@ -18,6 +18,12 @@ Podman:
 
 ```shell
 sudo podman build --build-arg "NETSEC=true" --build-arg "APPSEC=true" --build-arg "BURP_COMMUNITY=true" --build-arg "BURP_PRO=false" -t infijar -f Containerfile .
+```
+
+Desktop is included by default (`DESKTOP=true`). Pass `--build-arg "DESKTOP=false"` to build without it:
+
+```shell
+sudo podman build --build-arg "DESKTOP=false" -t infijar -f Containerfile .
 ```
 
 Docker (poor you):
@@ -103,7 +109,7 @@ sudo podman run -it \
   --device /dev/net/tun:/dev/net/tun \
   -v /path/to/your/config.ovpn:/root/my-vpn.ovpn:z \
   -e VNC_PASSWORD=your-secret-password \
-  ghcr.io/ahmedaa/infijar
+  ghcr.io/ahmedaa/infijar:full
 
 start-desktop
 ```
@@ -126,7 +132,7 @@ sudo podman run -it \
   -e VNC_PORT=6901 \
   -e VNC_BIND_HOST=0.0.0.0 \
   -p 6901:6901 \
-  ghcr.io/ahmedaa/infijar
+  ghcr.io/ahmedaa/infijar:full
 
 start-desktop
 ```
@@ -155,7 +161,7 @@ sudo podman run -it --rm \
 ```shell
 sudo podman run -d --name infijar-dev -v <PATH/TO/ANSIBLE/COLLECTION/ROOT>:/root/.ansible/collections/ansible_collections/offensive_security/tools:z -v <PATH/TO/CONTAINER/BUILD/FOLDER>:/builder:z --network=host infijar-dev
 
-sudo podman exec infijar-dev ansible-playbook /builder/playbook.yml -e "container=true" -e "desktop=true" -e "build_appsec=true" -e "build_desktop=true"
+sudo podman exec infijar-dev ansible-playbook /builder/playbook.yml -e "container=true" -e "desktop=true" -e "build_appsec=true"
 ```
 
 ## How I run it
@@ -177,7 +183,7 @@ sudo podman run -it --name infijar-htb \
    -v $(pwd):/workspace \
    --workdir /workspace \
    --security-opt label=disable \
-   ghcr.io/ahmedaa/infijar
+   ghcr.io/ahmedaa/infijar:full
 ```
 
 **With desktop:**
@@ -195,7 +201,7 @@ sudo podman run -it --name infijar-htb \
    -v $(pwd):/workspace \
    --workdir /workspace \
    --security-opt label=disable \
-   ghcr.io/ahmedaa/infijar
+   ghcr.io/ahmedaa/infijar:full
 
 start-desktop
 ```

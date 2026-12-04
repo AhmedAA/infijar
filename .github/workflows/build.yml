@@ -50,9 +50,10 @@ jobs:
             --build-arg "FORENSICS=true" \
             --build-arg "BURP_COMMUNITY=true" \
             --build-arg "BURP_PRO=false" \
-            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest \
+            --build-arg "DESKTOP=true" \
+            -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:full \
             -f Containerfile .
 
       - name: Push Image to GHCR
         run: |
-          podman push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:latest
+          podman push ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:full

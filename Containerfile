@@ -11,6 +11,7 @@ ARG APPSEC=false
 ARG FORENSICS=false
 ARG BURP_COMMUNITY=true
 ARG BURP_PRO=false
+ARG DESKTOP=true
 
 # git, ansible-core and python3-apt are needed at runtime by the embedded
 # infijar-install CLI (cloning, running playbooks, the apt module), so they
@@ -66,7 +67,7 @@ RUN ansible-playbook playbook.yml \
     -e "target_user=root" \
     -e "target_user_home=/root" \
     -e "container=true" \
-    -e "desktop=true" \
+    -e "desktop=${DESKTOP}" \
     -e "build_netsec=${NETSEC}" \
     -e "build_appsec=${APPSEC}" \
     -e "build_forensics=${FORENSICS}" \
