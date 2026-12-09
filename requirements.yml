@@ -13,4 +13,4 @@
 collections:
   - name: https://github.com/AhmedAA/infijar-ansible.git
     type: git
-    version: cfb43b0a22feb2336e9b488b7d295080aeb9f37d
+    version: c86fb9646b1f4c01a2e11ecb556a50e82e4f3e4b
