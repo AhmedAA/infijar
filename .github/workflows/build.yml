@@ -49,7 +49,6 @@ jobs:
             --build-arg "APPSEC=true" \
             --build-arg "FORENSICS=true" \
             --build-arg "BURP_COMMUNITY=true" \
-            --build-arg "BURP_PRO=false" \
             --build-arg "DESKTOP=true" \
             -t ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:full \
             -f Containerfile .

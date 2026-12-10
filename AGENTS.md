@@ -38,7 +38,7 @@ consumes it.
 
 ## Build arguments
 
-`NETSEC`, `APPSEC`, `FORENSICS`, `BURP_COMMUNITY`, `BURP_PRO`, `DESKTOP` - all
+`NETSEC`, `APPSEC`, `FORENSICS`, `BURP_COMMUNITY`, `DESKTOP` - all
 default sensibly for a full image (`DESKTOP=true` keeps the desktop; set
 `DESKTOP=false` for the lean variant). Wire any new role through the same
 path: `ARG` in the Containerfile, `-e` extra var in the playbook invocation,
@@ -66,7 +66,7 @@ path: `ARG` in the Containerfile, `-e` extra var in the playbook invocation,
 ## Cross-repo discipline
 
 - Interface vars shared with the collection (`target_user`,
-   `target_user_home`, `desktop`, `burp_community`, `burp_pro`,
+   `target_user_home`, `desktop`, `burp_community`,
    `build_netsec`, `build_appsec`, `build_forensics`) are intentionally
    unprefixed - they are the contract between these repos. Do not rename
    them without updating both repos in the same change.

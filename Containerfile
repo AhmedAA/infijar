@@ -10,7 +10,6 @@ ARG NETSEC=false
 ARG APPSEC=false
 ARG FORENSICS=false
 ARG BURP_COMMUNITY=true
-ARG BURP_PRO=false
 ARG DESKTOP=true
 
 # git, ansible-core and python3-apt are needed at runtime by the embedded
@@ -71,8 +70,7 @@ RUN ansible-playbook playbook.yml \
     -e "build_netsec=${NETSEC}" \
     -e "build_appsec=${APPSEC}" \
     -e "build_forensics=${FORENSICS}" \
-    -e "burp_community=${BURP_COMMUNITY}" \
-    -e "burp_pro=${BURP_PRO}"
+    -e "burp_community=${BURP_COMMUNITY}"
 
 # The runtime infijar-install CLI. It depends on nothing under /builder.
 COPY ./bin/infijar-install /usr/local/bin/infijar-install
