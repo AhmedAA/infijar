@@ -17,7 +17,7 @@ There is a ready to go image here: `sudo podman pull ghcr.io/ahmedaa/infijar:ful
 Podman:
 
 ```shell
-sudo podman build --build-arg "NETSEC=true" --build-arg "APPSEC=true" --build-arg "BURP_COMMUNITY=true" -t infijar -f Containerfile .
+sudo podman build --build-arg "NETSEC=true" --build-arg "APPSEC=true" -t infijar -f Containerfile .
 ```
 
 Desktop is included by default (`DESKTOP=true`). Pass `--build-arg "DESKTOP=false"` to build without it:
@@ -29,7 +29,7 @@ sudo podman build --build-arg "DESKTOP=false" -t infijar -f Containerfile .
 Docker (poor you):
 
 ```shell
-docker build --build-arg "NETSEC=true" --build-arg "APPSEC=true" --build-arg "BURP_COMMUNITY=true" -t infijar -f Containerfile .
+docker build --build-arg "NETSEC=true" --build-arg "APPSEC=true" -t infijar -f Containerfile .
 ```
 
 ## Running containers
